@@ -1668,6 +1668,60 @@
     a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);
     toast('일정 '+events.length+'건과 설정을 내보냈습니다.');
   }
+  function sanitizeEvents(arr){
+    return arr.filter(x=>x&&x.date&&x.title).map(x=>({
+      id:x.id||Date.now()+''+Math.random(),
+      title:String(x.title),date:String(x.date),end:x.end||'',time:x.time||'',
+      owner:x.owner||'',memo:x.memo||'',
+      cat:CATS[x.cat]?x.cat:'work',color:x.color||null,star:!!x.star,
+      done:!!x.done,ord:(typeof x.ord==='number')?x.ord:undefined,
+      mtime:(typeof x.mtime==='number')?x.mtime:0
+    }));
+  }
+  // id 가 달라도 날짜·제목·시간·종료일이 같으면 같은 일정으로 본다
+  function sameEvent(a,b){
+    return a.date===b.date && a.title===b.title &&
+           (a.time||'')===(b.time||'') && (a.end||'')===(b.end||'');
+  }
+  /* 두 캘린더를 합친다.
+     - id 가 같으면 나중에 고친 쪽을 남긴다
+     - id 는 다른데 내용이 같으면 중복으로 보고 건너뛴다
+     - 나머지는 새로 넣는다  →  어느 쪽 일정도 사라지지 않는다 */
+  function mergeEvents(incoming){
+    const byId={}; events.forEach(e=>{ byId[e.id]=e; });
+    let added=0, updated=0, skipped=0;
+    incoming.forEach(imp=>{
+      const cur=byId[imp.id];
+      if(cur){
+        if((imp.mtime||0)>(cur.mtime||0)){ Object.assign(cur,imp); updated++; }
+        else skipped++;
+        return;
+      }
+      if(events.some(e=>sameEvent(e,imp))){ skipped++; return; }
+      events.push(imp); byId[imp.id]=imp; added++;
+    });
+    return {added,updated,skipped};
+  }
+  function mergeTodos(incoming){
+    if(!Array.isArray(notes.todos)) notes.todos=[];
+    let n=0;
+    (incoming||[]).forEach(t=>{
+      if(!t||!t.text) return;
+      if(notes.todos.some(x=>x.id===t.id || x.text===t.text)) return;
+      notes.todos.push({id:t.id||Date.now()+''+Math.random(),text:String(t.text),done:!!t.done});
+      n++;
+    });
+    return n;
+  }
+  function mergeMemo(incoming){
+    const cur=(notes.memo||'').trim(), inc=(incoming||'').trim();
+    if(!inc || cur.indexOf(inc)>=0) return false;
+    const d=new Date();
+    const mark='\u2500\u2500\u2500 불러온 메모 '+d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())+' \u2500\u2500\u2500';
+    notes.memo=cur? (cur+'\n\n'+mark+'\n'+inc) : inc;
+    return true;
+  }
+
   function importJson(){
     return new Promise(res=>{
       const jp=document.getElementById('jsonPick'); jp.value='';
@@ -1675,43 +1729,106 @@
         const f=jp.files&&jp.files[0]; if(!f){res(false);return;}
         const fr=new FileReader();
         fr.onerror=()=>{toast('파일을 읽지 못했습니다.');res(false);};
-        fr.onload=async()=>{
-          try{
-            const o=JSON.parse(fr.result);
-            const arr=Array.isArray(o)?o:(o&&Array.isArray(o.events)?o.events:null);
-            if(!arr) throw new Error('shape');
-            const clean=arr.filter(x=>x&&x.date&&x.title).map(x=>({
-              id:x.id||Date.now()+''+Math.random(),
-              title:String(x.title),date:String(x.date),end:x.end||'',time:x.time||'',
-              owner:x.owner||'',memo:x.memo||'',
-              cat:CATS[x.cat]?x.cat:'work',color:x.color||null,star:!!x.star,
-              done:!!x.done,ord:(typeof x.ord==='number')?x.ord:undefined
-            }));
-            if(!clean.length){toast('불러올 일정이 없습니다.');res(false);return;}
-            if(!confirm('현재 일정 '+events.length+'건을 파일의 '+clean.length+'건으로 교체합니다. 진행할까요?')){res(false);return;}
-            const before=events.slice();
-            events=clean;
-            if(o.look){
-              LOOKPARTS.forEach(k=>{ if(o.look[k]) look[k]=Object.assign(look[k],o.look[k]); });
-              await migrateMedia();     // 백업에 담긴 이미지를 새 저장소로 옮긴다
-              await loadMedia();
-            }
-            if(o.notes) notes=Object.assign(notes,o.notes);
-            document.getElementById('memo').value=notes.memo||'';
-            layoutBanner();
-            applyLook(); await save(); await saveLook(); saveNotes(false);
-            renderWidgets(); applyLayout(); renderMonth(); renderRail(); refreshWidgets(); startWeather();
-            if(before.length){
-              toastAction('일정 '+clean.length+'건을 불러왔습니다.','되돌리기',async()=>{
-                events=before; await save(); renderMonth(); renderRail(); toast('이전 일정으로 되돌렸습니다.');
-              },12000);
-            }else toast('일정 '+clean.length+'건을 불러왔습니다.');
-            res(true);
-          }catch(err){ toast('캘린더 백업 파일이 아닙니다.'); res(false); }
+        fr.onload=()=>{
+          let o;
+          try{ o=JSON.parse(fr.result); }
+          catch(e){ toast('캘린더 백업 파일이 아닙니다.'); res(false); return; }
+          const arr=Array.isArray(o)?o:(o&&Array.isArray(o.events)?o.events:null);
+          if(!arr){ toast('캘린더 백업 파일이 아닙니다.'); res(false); return; }
+          const clean=sanitizeEvents(arr);
+          if(!clean.length){ toast('불러올 일정이 없습니다.'); res(false); return; }
+          askImportMode(o,clean,res);
         };
         fr.readAsText(f);
       };
       jp.click();
+    });
+  }
+
+  function askImportMode(o,clean,res){
+    const byId={}; events.forEach(e=>{ byId[e.id]=e; });
+    let willAdd=0, willUpd=0;
+    clean.forEach(imp=>{
+      const cur=byId[imp.id];
+      if(cur){ if((imp.mtime||0)>(cur.mtime||0)) willUpd++; return; }
+      if(!events.some(e=>sameEvent(e,imp))) willAdd++;
+    });
+    const savedAt=o&&o.savedAt? String(o.savedAt).slice(0,10) : '';
+
+    const scrim=document.createElement('div'); scrim.className='scrim';
+    scrim.innerHTML='<div class="dialog narrow" role="dialog" aria-modal="true">'+
+      '<h2>불러오기</h2>'+
+      '<div class="row"><div class="hint">'+
+        '파일에 담긴 일정 '+clean.length+'건'+(savedAt?' \u00B7 '+savedAt+' 저장':'')+'<br>'+
+        '지금 이 캘린더의 일정 '+events.length+'건</div></div>'+
+      '<div class="sec first">합치기</div>'+
+      '<div class="row"><div class="hint">양쪽 일정을 모두 남깁니다. '+
+        '새로 '+willAdd+'건이 들어오고 '+willUpd+'건이 갱신됩니다. 겹치는 것은 건너뜁니다.<br>'+
+        '메모는 아래에 이어 붙이고, 색·배치 설정은 그대로 둡니다.</div>'+
+        '<div class="pair" style="grid-template-columns:1fr;margin-top:8px">'+
+        '<button id="imMerge">합치기</button></div></div>'+
+      '<div class="sec">교체</div>'+
+      '<div class="row"><div class="hint">지금 일정 '+events.length+'건을 지우고 파일 내용으로 바꿉니다. '+
+        '색·배치·이미지 설정까지 전부 파일 기준이 됩니다.</div>'+
+        '<div class="pair" style="grid-template-columns:1fr;margin-top:8px">'+
+        '<button id="imReplace">교체</button></div></div>'+
+      '<div class="acts"><button class="cancel" id="imCancel" style="flex:1">취소</button></div></div>';
+    document.body.appendChild(scrim);
+
+    const close=()=>scrim.remove();
+    scrim.addEventListener('click',e=>{ if(e.target===scrim){ close(); res(false); } });
+    scrim.querySelector('#imCancel').addEventListener('click',()=>{ close(); res(false); });
+    document.addEventListener('keydown',function onEsc(e){
+      if(e.key==='Escape'){ close(); document.removeEventListener('keydown',onEsc); res(false); }
+    });
+
+    scrim.querySelector('#imMerge').addEventListener('click',async()=>{
+      const before=events.slice();
+      const beforeMemo=notes.memo, beforeTodos=(notes.todos||[]).slice();
+      const r=mergeEvents(clean);
+      const t=mergeTodos(o&&o.notes?o.notes.todos:null);
+      const memoAdded=o&&o.notes?mergeMemo(o.notes.memo):false;
+      document.getElementById('memo').value=notes.memo||'';
+      await save(); saveNotes(false);
+      renderMonth(); renderRail(); refreshWidgets();
+      close();
+      const bits=['새 일정 '+r.added+'건'];
+      if(r.updated) bits.push('갱신 '+r.updated+'건');
+      if(r.skipped) bits.push('중복 '+r.skipped+'건 건너뜀');
+      if(t) bits.push('할 일 '+t+'건');
+      if(memoAdded) bits.push('메모 추가');
+      toastAction(bits.join(' \u00B7 '),'되돌리기',async()=>{
+        events=before; notes.memo=beforeMemo; notes.todos=beforeTodos;
+        document.getElementById('memo').value=notes.memo||'';
+        await save(); saveNotes(false);
+        renderMonth(); renderRail(); refreshWidgets();
+        toast('합치기 전으로 되돌렸습니다.');
+      },14000);
+      res(true);
+    });
+
+    scrim.querySelector('#imReplace').addEventListener('click',async()=>{
+      if(!confirm('지금 일정 '+events.length+'건을 지우고 파일의 '+clean.length+'건으로 바꿉니다. 진행할까요?')) return;
+      const before=events.slice();
+      events=clean;
+      if(o.look){
+        LOOKPARTS.forEach(k=>{ if(o.look[k]) look[k]=Object.assign(look[k],o.look[k]); });
+        await migrateMedia();
+        await loadMedia();
+      }
+      if(o.notes) notes=Object.assign(notes,o.notes);
+      document.getElementById('memo').value=notes.memo||'';
+      layoutBanner();
+      applyLook(); await save(); await saveLook(); saveNotes(false);
+      renderWidgets(); applyLayout(); renderMonth(); renderRail(); refreshWidgets(); startWeather();
+      close();
+      if(before.length){
+        toastAction('일정 '+clean.length+'건으로 교체했습니다.','되돌리기',async()=>{
+          events=before; await save(); renderMonth(); renderRail(); refreshWidgets();
+          toast('이전 일정으로 되돌렸습니다.');
+        },14000);
+      }else toast('일정 '+clean.length+'건을 불러왔습니다.');
+      res(true);
     });
   }
 
@@ -2409,7 +2526,7 @@
     p.querySelector('#pC').addEventListener('click',closePop);
     p.querySelector('#pE').addEventListener('click',()=>{ closePop(); openEditor(e); });
     p.querySelector('#pD').addEventListener('click',async()=>{
-      e.done=!e.done; await save(); closePop(); renderMonth(); renderRail();
+      e.done=!e.done; e.mtime=Date.now(); await save(); closePop(); renderMonth(); renderRail();
     });
     p.querySelector('#pX').addEventListener('click',async()=>{
       const idx=events.findIndex(x=>x.id===e.id);
@@ -2610,7 +2727,7 @@
         owner:scrim.querySelector('#f-owner').value.trim(),
         memo:scrim.querySelector('#f-memo').value.trim(),
         cat:draftCat,color:draftColor,star:scrim.querySelector('#f-star').checked,
-        done:scrim.querySelector('#f-done').checked};
+        done:scrim.querySelector('#f-done').checked,mtime:Date.now()};
       if(editing) Object.assign(editing,data);
       else events.push(Object.assign({id:Date.now()+''+Math.random()},data));
       await save(); selected=date; cursor=parse(date); close(); renderMonth(); renderRail();

@@ -1,0 +1,32 @@
+{
+  "name": "ZERO CALENDAR",
+  "short_name": "ZERO",
+  "description": "개인 일정과 업무 일정을 한 화면에서 관리하는 월간 캘린더",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#D9CEB6",
+  "theme_color": "#D9CEB6",
+  "lang": "ko",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
